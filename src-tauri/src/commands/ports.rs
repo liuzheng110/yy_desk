@@ -1,4 +1,7 @@
 //! Local endpoint inventory. Stopping is bound to a PID + creation time, never a name/port alone.
+#[path = "port_services.rs"]
+pub mod services;
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -11,7 +14,7 @@ pub struct Endpoint {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PortProcess {
-    pid: u32,
+    pub(crate) pid: u32,
     name: String,
     executable: String,
     command_line: String,
@@ -19,11 +22,21 @@ pub struct PortProcess {
     // String preserves all 64 FILETIME bits through JavaScript.
     started_at: String,
     protected_reason: String,
-    endpoints: Vec<Endpoint>,
+    pub(crate) endpoints: Vec<Endpoint>,
     #[serde(default)]
     project_path: Option<String>,
     #[serde(default)]
     development: bool,
+    #[serde(default)]
+    test_name: Option<String>,
+    #[serde(default)]
+    pub(crate) test_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    service_names: Vec<String>,
+    #[serde(default)]
+    service_key: Option<String>,
+    #[serde(default)]
+    my_service: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -156,9 +169,45 @@ async fn scan() -> Result<Vec<PortProcess>, String> {
     Err("端口监测目前支持 Windows 桌面端".into())
 }
 
+#[cfg(windows)]
+pub(crate) async fn scan_test_ports(items: Vec<super::launcher::LaunchItem>) -> Result<Vec<PortProcess>, String> {
+    let active: Vec<_> = items
+        .into_iter()
+        .filter(|i| i.managed_test && crate::managed_test::running(&i.id))
+        .collect();
+    if active.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = scan().await?;
+    rows.retain_mut(|row| {
+        let owner = active
+            .iter()
+            .find(|item| crate::managed_test::owns_process(&item.id, row.pid, &row.started_at));
+        if let Some(item) = owner {
+            row.test_name = Some(item.name.clone());
+            row.test_id = Some(item.id.clone());
+            if let Some(dir) = &item.workdir {
+                row.project_path = Some(dir.clone());
+            }
+        }
+        owner.is_some()
+    });
+    Ok(rows)
+}
+
 #[tauri::command]
-pub async fn scan_local_ports() -> Result<Vec<PortProcess>, String> {
-    scan().await
+pub async fn scan_local_ports(app: tauri::AppHandle, managed_only: Option<bool>) -> Result<Vec<PortProcess>, String> {
+    #[cfg(windows)]
+    if managed_only.unwrap_or(false) {
+        let mut items = crate::test_services::active_items();
+        items.extend(super::launcher::list_launch_items(app)?.into_iter().filter(|i| i.managed_test));
+        return scan_test_ports(items).await;
+    }
+    #[cfg(not(windows))]
+    let _ = managed_only;
+    let mut rows = scan().await?;
+    services::classify(&app, &mut rows)?;
+    Ok(rows)
 }
 
 fn validate_target<'a>(target: &StopTarget, rows: &'a [PortProcess]) -> Result<&'a PortProcess, String> {
@@ -346,7 +395,51 @@ mod tests {
         assert!(std::net::TcpStream::connect(own_listener.local_addr().unwrap()).is_ok());
     }
 
-    fn process() -> PortProcess {
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn managed_scope_includes_child_listeners_only() {
+        use crate::{commands::launcher::LaunchItem, managed_test::Run};
+        use std::{net::TcpListener, time::Duration};
+        let unrelated = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("start.ps1");
+        let exe = std::env::current_exe().unwrap();
+        std::fs::write(&script, format!(
+            "$env:MYAPP_PORT_TEST_FIXTURE='1'\n& '{}' --exact commands::ports::tests::port_fixture --nocapture | ForEach-Object {{ if ($_ -like 'PORT_FIXTURE *') {{ Set-Content -Encoding ascii -Path ready -Value $_ }} }}",
+            exe.display().to_string().replace('\'', "''")
+        )).unwrap();
+        let item: LaunchItem = serde_json::from_value(serde_json::json!({
+            "id": dir.path().display().to_string(), "name":"port test", "command":script, "workdir":dir.path(), "managedTest":true
+        })).unwrap();
+        assert!(scan_test_ports(vec![item.clone()]).await.unwrap().is_empty());
+        let run = Run::start(&item).unwrap();
+        let ports = tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                if let Ok(s) = std::fs::read_to_string(dir.path().join("ready")) {
+                    let ports: Vec<u16> = s.split_whitespace().skip(1).filter_map(|s| s.parse().ok()).collect();
+                    if ports.len() == 2 {
+                        break ports;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let rows = scan_test_ports(vec![item.clone()]).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.test_name.as_deref(), Some("port test"));
+        assert!(row.endpoints.iter().any(|e| e.protocol == "TCP" && e.port == ports[0]));
+        assert!(row.endpoints.iter().any(|e| e.protocol == "UDP" && e.port == ports[1]));
+        assert!(!crate::managed_test::owns_process(&item.id, row.pid, "1"));
+        crate::managed_test::stop(&item.id).unwrap();
+        run.wait().unwrap();
+        assert!(scan_test_ports(vec![item]).await.unwrap().is_empty());
+        assert!(std::net::TcpStream::connect(unrelated.local_addr().unwrap()).is_ok());
+    }
+
+    pub(super) fn process() -> PortProcess {
         serde_json::from_value(serde_json::json!({
             "pid": 123, "name": "node.exe", "executable": "node.exe", "command_line": "",
             "parent_pid": 1, "started_at": "123456789012345678", "protected_reason": "",

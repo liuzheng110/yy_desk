@@ -104,6 +104,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "futures-util",
  "log",
  "reqwest 0.12.28",
  "serde",
@@ -2896,7 +2897,9 @@ dependencies = [
  "app-core",
  "app-mcp",
  "app-platform",
+ "axum",
  "chrono",
+ "dunce",
  "libloading 0.8.9",
  "log",
  "objc2",

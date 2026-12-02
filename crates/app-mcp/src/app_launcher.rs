@@ -107,7 +107,7 @@ impl AppLauncher {
     }
 }
 
-async fn app_ready(config: &AppAutoStartConfig) -> bool {
+pub(crate) async fn app_ready(config: &AppAutoStartConfig) -> bool {
     // Discovery files survive application exit; require a live loopback listener.
     // Read again each time because both apps select a new port on startup.
     let Ok(contents) = tokio::fs::read_to_string(&config.port_file).await else {

@@ -47,6 +47,18 @@ fn main() {
         "Configure one application scheme"
     );
     let mut generated = String::from("// Generated from tauri.conf.json. Do not edit.\n");
+    let release_path = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../release.config.json");
+    println!("cargo:rerun-if-changed={}", release_path.display());
+    let release: serde_json::Value = serde_json::from_slice(&fs::read(release_path).unwrap()).unwrap();
+    let enabled = release["updatesEnabled"]
+        .as_bool()
+        .expect("updatesEnabled must be boolean");
+    assert!(
+        !enabled || !repo.contains("CONFIGURE_"),
+        "Configure the update repository before enabling updates"
+    );
+    generated.push_str(&format!("pub const UPDATES_ENABLED: bool = {enabled};\n"));
+
     for (name, value) in [
         ("APP_NAME", string("/productName").to_owned()),
         ("APP_ID", string("/identifier").to_owned()),

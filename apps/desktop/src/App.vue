@@ -4,6 +4,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 import ErrorBoundary from "@/components/ErrorBoundary.vue";
+import LeaveDialog from "@/components/LeaveDialog.vue";
 import ToastHost from "@/components/ToastHost.vue";
 import { useAppStore } from "@/stores/app";
 import { useUpdaterStore } from "@/stores/updater";
@@ -34,7 +35,7 @@ async function toggleMaximizeWindow() {
   await getCurrentWindow().toggleMaximize();
 }
 
-// 关闭走框架关闭状态机（CloseRequested → 前端确认 → 默认隐藏到托盘，托盘可退出）
+// 交给原生关闭事件，窗口和托盘退出共用工作保护。
 async function closeWindow() {
   if (!isTauri) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
@@ -69,7 +70,8 @@ onBeforeUnmount(() => {
           class="tb-btn-icon"
           :class="{
             'is-spinning': updater.state === 'checking' || updater.state === 'downloading',
-            'has-badge': updater.state === 'available' || updater.state === 'downloaded',
+            'has-badge': updater.state === 'available',
+            'update-ready': updater.state === 'downloaded',
           }"
           :title="updater.title()"
           :aria-label="updater.title()"
@@ -144,7 +146,10 @@ onBeforeUnmount(() => {
     <div v-if="updater.bannerVisible" class="update-banner">
       <div class="update-banner-body">
         <div class="update-banner-title">
-          <template v-if="updater.state === 'available'">发现新版本 v{{ updater.info?.latest_version }}</template>
+          <template v-if="updater.state === 'available' && updater.info?.manual_update_only"
+            >此版本需要手动安装更新</template
+          >
+          <template v-else-if="updater.state === 'available'">发现新版本 v{{ updater.info?.latest_version }}</template>
           <template v-else-if="updater.state === 'downloading'"
             >正在下载更新 v{{ updater.info?.latest_version }}…</template
           >
@@ -178,11 +183,11 @@ onBeforeUnmount(() => {
           v-if="updater.actionable"
           class="update-btn primary"
           :disabled="updater.installing"
-          @click="updater.primaryAction()"
+          @click="updater.onClick()"
         >
-          {{ updater.state === "downloaded" ? "立即安装并重启" : "立即更新" }}
+          {{ updater.state === "downloaded" ? "安装并重启" : "重试下载" }}
         </button>
-        <button v-else class="update-btn" disabled>下载中…</button>
+        <button v-else-if="updater.state === 'downloading'" class="update-btn" disabled>下载中…</button>
         <button class="update-btn" @click="updater.dismiss()">稍后</button>
       </div>
     </div>
@@ -283,12 +288,17 @@ onBeforeUnmount(() => {
 
       <main ref="contentRef" class="content">
         <ErrorBoundary>
-          <RouterView />
+          <RouterView v-slot="{ Component }">
+            <KeepAlive :include="['LauncherPage', 'PortsPage']">
+              <component :is="Component" />
+            </KeepAlive>
+          </RouterView>
         </ErrorBoundary>
       </main>
     </div>
 
     <!-- 全局 Toast 出口（业务侧调用 lib/toast.ts 即可） -->
     <ToastHost />
+    <LeaveDialog />
   </div>
 </template>

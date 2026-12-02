@@ -120,7 +120,7 @@ pub async fn complete_app_close(app: AppHandle, window: Window, action: String) 
             app.exit(0);
         }
         "hide" => {
-            hide_main_window_for_close(&app, &window);
+            hide_main_window_for_close(&app, &window)?;
         }
         _ => return Err(format!("unsupported close action: {action}")),
     }

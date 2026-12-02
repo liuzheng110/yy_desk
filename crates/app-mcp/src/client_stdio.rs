@@ -31,6 +31,12 @@ pub struct StdioMcpClient {
 impl StdioMcpClient {
     /// Spawn the configured command and perform the MCP handshake.
     pub async fn connect(cfg: &McpServerConfig) -> anyhow::Result<Self> {
+        let mut client = Self::spawn(cfg)?;
+        client.initialize().await?;
+        Ok(client)
+    }
+
+    pub(crate) fn spawn(cfg: &McpServerConfig) -> anyhow::Result<Self> {
         let command = cfg.command.as_ref().context("stdio MCP missing `command`")?;
         let mut cmd = Command::new(command);
         #[cfg(windows)]
@@ -57,15 +63,26 @@ impl StdioMcpClient {
         let stdin = child.stdin.take().context("stdio MCP stdin unavailable")?;
         let stdout = child.stdout.take().context("stdio MCP stdout unavailable")?;
 
-        let mut client = Self {
+        Ok(Self {
             child,
             stdin,
             lines: BufReader::new(stdout).lines(),
             #[cfg(windows)]
             _job: job,
-        };
-        client.initialize().await?;
-        Ok(client)
+        })
+    }
+
+    pub(crate) async fn write_message(&mut self, msg: &Value) -> anyhow::Result<()> {
+        let mut bytes = serde_json::to_vec(msg)?;
+        bytes.push(b'\n');
+        self.stdin.write_all(&bytes).await?;
+        self.stdin.flush().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn read_message(&mut self) -> anyhow::Result<Value> {
+        let line = self.lines.next_line().await?.context("MCP process disconnected")?;
+        Ok(serde_json::from_str(&line)?)
     }
 
     /// Raw JSON-RPC request with an auto-incrementing id; resolves the matching response.

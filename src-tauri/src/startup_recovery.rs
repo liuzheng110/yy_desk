@@ -83,7 +83,7 @@ fn compatibility_marker_path() -> Option<PathBuf> {
 }
 
 fn compatibility_marker_contents(version: &str) -> String {
-    format!("version={version}\nmode=isolated-profile-no-sandbox-disable-gpu\n")
+    format!("version={version}\nmode=isolated-profile-disable-gpu\n")
 }
 
 fn compatibility_marker_matches_version(path: &Path, version: &str) -> bool {
@@ -347,7 +347,7 @@ fn append_webview2_argument_to_value(mut args: String, argument: &str) -> String
 }
 
 fn webview2_compatibility_arguments(mut args: String, enterprise_compat: bool, manual_no_sandbox: bool) -> String {
-    if enterprise_compat || manual_no_sandbox {
+    if manual_no_sandbox {
         args = append_webview2_argument_to_value(args, "--no-sandbox");
     }
     if enterprise_compat {
@@ -379,7 +379,7 @@ fn configure_webview2_compatibility(enterprise_compat: bool) {
             webview2_compatibility_arguments(args, enterprise_compat, manual_no_sandbox),
         );
         record(format!(
-            "WebView2 no-sandbox enabled enterprise_compat={enterprise_compat} manual={manual_no_sandbox}"
+            "WebView2 compatibility arguments enterprise_compat={enterprise_compat} manual={manual_no_sandbox}"
         ));
     }
     if enterprise_compat {
@@ -580,11 +580,11 @@ fn confirm_keep_compatibility_mode() -> bool {
     let locale = sys_locale::get_locale().unwrap_or_default().to_ascii_lowercase();
     let body = if locale.starts_with("zh") {
         format!(
-            "MyApp 已通过企业环境兼容模式恢复主界面。\n\n该模式会为 WebView2 使用独立数据目录，并关闭沙箱和 GPU 加速，仅建议在标准模式无法显示窗口时保留。\n\n是否让当前 MyApp 版本后续启动直接使用兼容模式？\n选择“否”后，下次启动会重新尝试标准模式。\n\n本次恢复日志：{log_path}"
+            "MyApp 已通过企业环境兼容模式恢复主界面。\n\n该模式会为 WebView2 使用独立数据目录，并关闭 GPU 加速，仅建议在标准模式无法显示窗口时保留。\n\n是否让当前 MyApp 版本后续启动直接使用兼容模式？\n选择“否”后，下次启动会重新尝试标准模式。\n\n本次恢复日志：{log_path}"
         )
     } else {
         format!(
-            "MyApp restored the main window using enterprise environment compatibility mode.\n\nThis mode uses an isolated WebView2 data directory and disables the sandbox and GPU acceleration. Keep it only when the standard mode cannot display the window.\n\nUse compatibility mode directly for future launches of this MyApp version?\nChoose No to retry standard mode on the next launch.\n\nRecovery log: {log_path}"
+            "MyApp restored the main window using enterprise environment compatibility mode.\n\nThis mode uses an isolated WebView2 data directory and disables GPU acceleration. Keep it only when the standard mode cannot display the window.\n\nUse compatibility mode directly for future launches of this MyApp version?\nChoose No to retry standard mode on the next launch.\n\nRecovery log: {log_path}"
         )
     };
     let title = "MyApp".encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>();
@@ -743,7 +743,7 @@ mod tests {
     fn compatibility_marker_is_scoped_to_the_current_version() {
         assert_eq!(
             compatibility_marker_contents("0.5.72"),
-            "version=0.5.72\nmode=isolated-profile-no-sandbox-disable-gpu\n"
+            "version=0.5.72\nmode=isolated-profile-disable-gpu\n"
         );
     }
 
@@ -761,7 +761,7 @@ mod tests {
         );
         assert_eq!(
             webview2_compatibility_arguments(existing, true, false),
-            "--remote-debugging-port=9222 --no-sandbox --disable-gpu"
+            "--remote-debugging-port=9222 --disable-gpu"
         );
         assert_eq!(
             webview2_compatibility_arguments("--no-sandbox --disable-gpu".to_string(), true, false),

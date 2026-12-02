@@ -4,17 +4,20 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { backend, UPDATE_DOWNLOAD_PROGRESS_EVENT } from "@/lib/backend";
 import type { DownloadedUpdate, UpdateDownloadProgress, UpdateInfo } from "@/lib/backend";
 import { useAppStore } from "./app";
-import { APP_NAME } from "@/lib/identity";
+import { requestLeavePermission } from "@/lib/workGuard";
+import { APP_NAME, UPDATES_ENABLED } from "@/lib/identity";
 
 export type UpdateState = "idle" | "checking" | "available" | "downloading" | "downloaded" | "none";
 
 // 启动后延迟自动检查，避免与首帧渲染争抢资源
 const AUTO_CHECK_DELAY_MS = 3000;
+const CHECK_INTERVAL_MS = 30 * 60 * 1000;
+const RETRY_INTERVAL_MS = 5 * 60 * 1000;
 
 const isTauri = typeof window.__TAURI_INTERNALS__ !== "undefined";
 
 /**
- * 自动更新状态机：检查 → 提示条 → 一键下载 → 安装并重启。
+ * 自动更新状态机：定时检查 → 后台下载 → 等待用户点击 → 重启安装。
  * 生命周期由 App.vue 驱动（start/stop），标题栏与设置页都能读写同一份状态。
  */
 export const useUpdaterStore = defineStore("updater", () => {
@@ -23,7 +26,6 @@ export const useUpdaterStore = defineStore("updater", () => {
   const info = ref<UpdateInfo | null>(null);
   const cached = ref<DownloadedUpdate | null>(null);
   const state = ref<UpdateState>("idle");
-  const dismissed = ref(false);
   const error = ref("");
   const progress = ref<{ downloaded: number; total: number | null } | null>(null);
   const installing = ref(false);
@@ -38,10 +40,13 @@ export const useUpdaterStore = defineStore("updater", () => {
   let lifecycle = 0;
   let activeAttempt: { id: string; version: string } | null = null;
 
+  const dismissed = ref(false);
   const bannerVisible = computed(
     () => !dismissed.value && ["available", "downloading", "downloaded"].includes(state.value),
   );
-  const actionable = computed(() => state.value === "available" || state.value === "downloaded");
+  const actionable = computed(
+    () => state.value === "downloaded" || (state.value === "available" && !info.value?.manual_update_only),
+  );
   const progressPercent = computed(() => {
     const current = progress.value;
     if (!current || !current.total) return null;
@@ -76,32 +81,40 @@ export const useUpdaterStore = defineStore("updater", () => {
   }
 
   async function check(manual = false) {
+    if (!UPDATES_ENABLED) {
+      if (manual) showNotice("info", "更新服务尚未配置，当前版本可正常使用。");
+      return;
+    }
     if (initializing.value || installing.value || state.value === "checking" || state.value === "downloading") return;
     if (cached.value) {
       state.value = "downloaded";
       if (manual) {
-        dismissed.value = false;
         showNotice("info", `版本 ${cached.value.version} 已下载，可点击更新按钮继续安装。`);
       }
       return;
     }
+    const generation = lifecycle;
     state.value = "checking";
     error.value = "";
     if (manual) dismissNotice();
     try {
       const result = await backend.checkForUpdates();
+      if (generation !== lifecycle) return;
       info.value = result;
       state.value = result.update_available ? "available" : "none";
-      if (manual) dismissed.value = false;
+      if (result.update_available && !result.manual_update_only) await download();
       // 自动检查时静默，只有用户主动点“检查更新”才提示“已是最新”
       if (!result.update_available && manual) {
         showNotice("info", `已是最新版本（v${result.current_version}）`);
       }
     } catch (err) {
+      if (generation !== lifecycle) return;
       console.error("[UPDATE] check failed", err);
       error.value = String(err);
       state.value = "idle";
       if (manual) showNotice("error", `检查更新失败：${String(err)}`);
+    } finally {
+      if (manual && error.value) scheduleCheck(RETRY_INTERVAL_MS, generation);
     }
   }
 
@@ -132,39 +145,43 @@ export const useUpdaterStore = defineStore("updater", () => {
 
   async function install() {
     const target = cached.value;
-    if (!target || installing.value || initializing.value) return;
+    if (!UPDATES_ENABLED || !target || installing.value || initializing.value) return;
+    const generation = lifecycle;
     installing.value = true;
     error.value = "";
     try {
       // 安装成功会重启应用，这里的 Promise 通常不会 resolve。
+      if (!(await requestLeavePermission("update")) || generation !== lifecycle) return;
       await backend.installDownloadedUpdate(target.cache_id, target.version);
     } catch (err) {
+      if (generation !== lifecycle) return;
       console.error("[UPDATE] install failed", err);
       error.value = String(err);
       // A failed revalidation can evict the backend cache. Reconcile before
       // offering retry so the UI cannot stay stuck on a nonexistent package.
-      if (!(await restore())) {
+      const restored = await restore(generation);
+      if (generation !== lifecycle) return;
+      if (!restored) {
         cached.value = null;
         state.value = info.value?.update_available ? "available" : "idle";
       }
     } finally {
-      installing.value = false;
+      if (generation === lifecycle) installing.value = false;
     }
   }
 
-  async function downloadAndInstall() {
-    if (initializing.value || installing.value || state.value !== "available") return;
+  async function download() {
+    if (!UPDATES_ENABLED || initializing.value || installing.value || state.value !== "available") return;
     if (cached.value) {
       state.value = "downloaded";
-      await install();
       return;
     }
     const target = info.value;
-    if (!target) return;
+    if (!target || target.manual_update_only) return;
+    const generation = lifecycle;
     state.value = "downloading";
     error.value = "";
     progress.value = { downloaded: 0, total: null };
-    dismissed.value = false;
     activeAttempt = { id: attemptId(), version: target.latest_version.replace(/^v/, "") };
     try {
       const downloaded = await backend.downloadUpdate(
@@ -172,31 +189,26 @@ export const useUpdaterStore = defineStore("updater", () => {
         activeAttempt.id,
         target.release_notes || "",
       );
+      if (generation !== lifecycle) return;
       cached.value = downloaded;
       state.value = "downloaded";
-      await install();
     } catch (err) {
+      if (generation !== lifecycle) return;
       console.error("[UPDATE] download failed", err);
       error.value = String(err);
       state.value = "available";
     } finally {
-      activeAttempt = null;
-    }
-  }
-
-  function primaryAction() {
-    if (state.value === "downloaded") {
-      void install();
-    } else {
-      void downloadAndInstall();
+      if (generation === lifecycle) activeAttempt = null;
     }
   }
 
   async function onClick() {
-    if (initializing.value || installing.value || state.value === "checking" || state.value === "downloading") return;
     dismissed.value = false;
+    if (initializing.value || installing.value || state.value === "checking" || state.value === "downloading") return;
     if (state.value === "available") {
-      await downloadAndInstall();
+      const generation = lifecycle;
+      await download();
+      if (error.value) scheduleCheck(RETRY_INTERVAL_MS, generation);
       return;
     }
     if (state.value === "downloaded") {
@@ -206,20 +218,18 @@ export const useUpdaterStore = defineStore("updater", () => {
     await check(true);
   }
 
-  function dismiss() {
-    dismissed.value = true;
-  }
-
   function title(): string {
+    if (!UPDATES_ENABLED) return "更新服务待配置";
+    if (installing.value) return "正在准备重启更新…";
     switch (state.value) {
       case "checking":
         return "正在检查更新…";
       case "available":
-        return `发现新版本 ${info.value?.latest_version ?? ""}，点击下载并重启安装`;
+        return info.value?.manual_update_only ? "此版本需要手动安装更新" : "下载更新失败，点击重试";
       case "downloading":
-        return "正在下载更新…";
+        return progressPercent.value === null ? "正在下载更新…" : `正在下载更新 ${progressPercent.value}%`;
       case "downloaded":
-        return "更新已下载，点击重启安装";
+        return `版本 ${cached.value?.version ?? ""} 已就绪，点击重启更新`;
       case "none":
         return "已是最新版本";
       default:
@@ -227,9 +237,23 @@ export const useUpdaterStore = defineStore("updater", () => {
     }
   }
 
+  // Recursive timeout starts the next interval only after the current attempt completes.
+  function scheduleCheck(delay: number, generation = lifecycle) {
+    if (!started || generation !== lifecycle) return;
+    if (autoCheckTimer !== null) window.clearTimeout(autoCheckTimer);
+    autoCheckTimer = window.setTimeout(async () => {
+      autoCheckTimer = null;
+      try {
+        await check();
+      } finally {
+        scheduleCheck(error.value ? RETRY_INTERVAL_MS : CHECK_INTERVAL_MS, generation);
+      }
+    }, delay);
+  }
+
   /** 挂载时调用：订阅下载进度、恢复缓存更新、安排自动检查。 */
   async function start() {
-    if (started || !isTauri) return;
+    if (started || !isTauri || !UPDATES_ENABLED) return;
     started = true;
     initializing.value = true;
     const generation = ++lifecycle;
@@ -251,11 +275,9 @@ export const useUpdaterStore = defineStore("updater", () => {
         return;
       }
       unlistenProgress = unlisten;
-      if (await restore(generation)) return;
+      await restore(generation);
       if (generation !== lifecycle) return;
-      autoCheckTimer = window.setTimeout(() => {
-        void check();
-      }, AUTO_CHECK_DELAY_MS);
+      scheduleCheck(cached.value ? CHECK_INTERVAL_MS : AUTO_CHECK_DELAY_MS, generation);
     } catch (err) {
       if (generation === lifecycle) {
         stop();
@@ -269,6 +291,10 @@ export const useUpdaterStore = defineStore("updater", () => {
   /** 卸载时调用：释放事件订阅与定时器。 */
   function stop() {
     lifecycle += 1;
+    if (state.value === "downloading") void backend.cancelUpdateDownload().catch(console.error);
+    if (state.value === "checking" || state.value === "downloading") state.value = "idle";
+    activeAttempt = null;
+    installing.value = false;
     initializing.value = false;
     unlistenProgress?.();
     unlistenProgress = null;
@@ -287,7 +313,6 @@ export const useUpdaterStore = defineStore("updater", () => {
     info,
     cached,
     state,
-    dismissed,
     error,
     progress,
     installing,
@@ -295,13 +320,14 @@ export const useUpdaterStore = defineStore("updater", () => {
     notice,
     bannerVisible,
     actionable,
+    dismiss: () => {
+      dismissed.value = true;
+    },
     progressPercent,
     check,
     install,
-    downloadAndInstall,
-    primaryAction,
+    download,
     onClick,
-    dismiss,
     dismissNotice,
     title,
     start,

@@ -30,12 +30,18 @@ pub async fn mcp_refresh_tools(gateway: State<'_, GatewayHandle>) -> Result<Valu
             serde_json::json!({
                 "server": r.server,
                 "ok": r.ok,
+                "skipped": r.skipped,
                 "toolCount": r.tool_count,
                 "error": r.error,
             })
         })
         .collect();
     Ok(serde_json::json!({ "refreshed": list }))
+}
+
+#[tauri::command]
+pub async fn mcp_start_server_app(gateway: State<'_, GatewayHandle>, name: String) -> Result<(), String> {
+    gateway.start_server_app(&name).await.map_err(|e| e.to_string())
 }
 
 /// Operator kill switch: immediately disable routing to a backend.

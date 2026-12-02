@@ -88,10 +88,15 @@ async fn lazy_start_concurrent_calls_refresh_restart_and_app_lifetime() {
             "cached discovery must not launch apps"
         );
         gateway.kill_server("app").await.unwrap();
+        assert!(gateway.start_server_app("app").await.is_err());
         assert!(gateway.call_tool_by_server("app", "echo", json!({})).await.is_err());
         assert!(gateway.refresh_tools().await.iter().all(|r| !r.ok));
         assert!(!dir.path().join("starts").exists(), "kill switch must block auto-start");
         gateway.revive_server("app").await.unwrap();
+        gateway.run_warm_start().await;
+        assert!(gateway.refresh_tools().await[0].skipped);
+        assert!(!dir.path().join("starts").exists());
+        assert!(gateway.start_server_app("unknown").await.is_err());
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..4 {
             let gw = gateway.clone();
@@ -113,7 +118,9 @@ async fn lazy_start_concurrent_calls_refresh_restart_and_app_lifetime() {
         stop_app(dir.path(), mode).await;
         std::fs::remove_file(dir.path().join("stop")).unwrap();
         let reports = gateway.refresh_tools().await;
-        assert!(reports.iter().all(|r| r.ok), "manual refresh: {reports:?}");
+        assert!(reports[0].skipped);
+        gateway.call_tool("app__echo", json!({"text":"restart"})).await.unwrap();
+        assert!(gateway.refresh_tools().await.iter().all(|r| r.ok));
         assert_eq!(
             std::fs::read_to_string(dir.path().join("starts"))
                 .unwrap()

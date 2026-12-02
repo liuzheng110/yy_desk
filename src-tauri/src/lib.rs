@@ -20,12 +20,15 @@ mod data_dir;
 mod macos_app_delegate;
 #[cfg(target_os = "macos")]
 mod macos_escape_guard;
+#[cfg(windows)]
+pub mod managed_test;
 mod migration_gate;
 #[cfg(any(target_os = "windows", test))]
 mod startup_recovery;
 #[cfg(all(not(target_os = "windows"), not(test)))]
 #[path = "startup_recovery_noop.rs"]
 mod startup_recovery;
+pub mod test_services;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_recovery;
 mod window_state_guard;
@@ -220,9 +223,18 @@ fn clear_main_webview_focus<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-pub(crate) fn hide_main_window_for_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>, window: &tauri::Window<R>) {
+pub(crate) fn hide_main_window_for_close<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &tauri::Window<R>,
+) -> Result<(), String> {
+    if app.tray_by_id(DESKTOP_TRAY_ID).is_none() {
+        if !should_setup_desktop_tray(std::env::consts::OS, true, linux_appindicator_available()) {
+            return Err("当前桌面环境无法显示系统托盘。".into());
+        }
+        setup_desktop_tray(app, DesktopIconTheme::Default).map_err(|e| format!("无法创建托盘图标：{e}"))?;
+    }
     clear_main_webview_focus(app);
-    let _ = window.hide();
+    window.hide().map_err(|e| format!("无法隐藏主窗口：{e}"))
 }
 
 pub(crate) fn request_app_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>, target: &str) {
@@ -239,7 +251,7 @@ pub(crate) fn request_app_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>, ta
         return;
     }
     show_main_window(app);
-    let _ = app.emit(APP_CLOSE_REQUESTED_EVENT, target);
+    let _ = app.emit_to("main", APP_CLOSE_REQUESTED_EVENT, target);
 }
 
 fn open_deep_links(app: &tauri::AppHandle, links: Vec<String>) {
@@ -279,7 +291,7 @@ fn setup_desktop_tray<R: tauri::Runtime, M: Manager<R>>(
     icon_theme: DesktopIconTheme,
 ) -> tauri::Result<()> {
     use tauri::menu::MenuEvent;
-    use tauri::tray::TrayIconBuilder;
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
     let menu = build_tray_menu(manager)?;
     let show_id = "show-main";
@@ -288,6 +300,19 @@ fn setup_desktop_tray<R: tauri::Runtime, M: Manager<R>>(
     let mut builder = TrayIconBuilder::with_id(DESKTOP_TRAY_ID)
         .tooltip("MyApp")
         .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                show_main_window(tray.app_handle());
+            }
+        })
         .on_menu_event(move |app, event: MenuEvent| match event.id().as_ref() {
             id if id == show_id => {
                 show_main_window(app);
@@ -482,8 +507,15 @@ pub fn run() {
                         });
                     }
                     let gateway_for_server = gateway;
+                    let test_routes = test_services::routes(&data_dir);
                     tauri::async_runtime::spawn(async move {
-                        match app_mcp::server_http::spawn_server(std::sync::Arc::new(gateway_for_server), port).await {
+                        match app_mcp::server_http::spawn_server_with_routes(
+                            std::sync::Arc::new(gateway_for_server),
+                            port,
+                            test_routes,
+                        )
+                        .await
+                        {
                             Ok(_) => eprintln!("[STARTUP] MCP gateway listening on 127.0.0.1:{port}/mcp"),
                             Err(e) => eprintln!("[STARTUP] MCP gateway failed to start: {e:#}"),
                         }
@@ -515,13 +547,17 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if !should_hide_window_on_close(std::env::consts::OS) {
+                if window.label() != "main"
+                    || !(should_hide_window_on_close(std::env::consts::OS) || cfg!(target_os = "linux"))
+                {
                     return;
                 }
                 let app = window.app_handle();
                 if app.try_state::<CloseBehaviorState>().is_none() {
                     api.prevent_close();
-                    hide_main_window_for_close(app, window);
+                    if let Err(err) = hide_main_window_for_close(app, window) {
+                        log::warn!("{err}");
+                    }
                     return;
                 }
                 api.prevent_close();
@@ -555,10 +591,14 @@ pub fn run() {
                 commands::autostart::set_autostart_enabled,
                 // 启动管理
                 commands::launcher::list_launch_items,
+                commands::launcher::edit_test_item,
                 commands::launcher::launch_item,
                 commands::launcher::stop_launch_item,
                 commands::launcher::list_launch_statuses,
+                test_services::list_test_runs,
+                test_services::stop_test_run,
                 commands::ports::scan_local_ports,
+                commands::ports::services::set_my_port_services,
                 commands::ports::stop_port_processes,
                 // 窗口
                 commands::window_controls::set_macos_traffic_light_position,
@@ -589,6 +629,7 @@ pub fn run() {
                 commands::mcp::mcp_status,
                 commands::mcp::mcp_reload_config,
                 commands::mcp::mcp_refresh_tools,
+                commands::mcp::mcp_start_server_app,
                 commands::mcp::mcp_kill_server,
                 commands::mcp::mcp_revive_server,
                 commands::mcp::mcp_get_config,

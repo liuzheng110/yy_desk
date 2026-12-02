@@ -15,6 +15,8 @@ pub mod client_http;
 pub mod client_stdio;
 pub mod config;
 pub mod gateway;
+mod native_session;
+pub mod native_stdio;
 pub mod protocol;
 pub mod proxy_stdio;
 pub mod server_http;

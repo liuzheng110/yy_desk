@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 
-export function validateAppConfig(config, { repository, tag, version } = {}) {
+export function validateAppConfig(config, { repository, tag, version, updatesEnabled = true, release = false } = {}) {
   const fail = (message) => {
     throw new Error(message);
   };
@@ -23,6 +23,10 @@ export function validateAppConfig(config, { repository, tag, version } = {}) {
     /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/releases\/latest\/download\/latest\.json$/,
   );
   if (!match) fail("Expected a GitHub latest.json endpoint");
+  if (typeof updatesEnabled !== "boolean") fail("updatesEnabled must be boolean");
+  if (updatesEnabled && match[1].includes("CONFIGURE_"))
+    fail("Configure the update repository before enabling updates");
+  if (release && !updatesEnabled) fail("Enable updates in release.config.json before publishing");
   const key = Buffer.from(updater.pubkey ?? "", "base64")
     .toString("utf8")
     .trim()
@@ -48,6 +52,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       throw new Error("Release validation requires GitHub repository and tag context");
     const result = validateAppConfig(config, {
       version: pkg.version,
+      updatesEnabled: JSON.parse(readFileSync(new URL("release.config.json", root), "utf8")).updatesEnabled ?? null,
+      release,
       repository: release ? process.env.GITHUB_REPOSITORY : undefined,
       tag: release ? process.env.GITHUB_REF_NAME : undefined,
     });

@@ -20,6 +20,11 @@ pub struct McpServerConfig {
     pub enabled: bool,
     /// `"stdio"` or `"http"`.
     pub transport: String,
+    #[serde(default)]
+    pub native_session: bool,
+    /// Replay discovery for native servers whose catalog is independent of the project.
+    #[serde(default)]
+    pub replay_discovery: bool,
     // --- stdio transport ---
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,

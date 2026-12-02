@@ -21,6 +21,8 @@ system-fonts = ["app-core/system-fonts"]
 tauri-build = { version = "2.5.6", features = [] }
 
 [dependencies]
+axum = "0.8"
+dunce = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 log = "0.4"
@@ -50,9 +52,10 @@ tauri-plugin-clipboard-manager = "2.3.2"
 sys-locale = "0.3"
 sysinfo = { version = "0.32", features = ["system"] }
 
+tempfile = "3"
+
 [dev-dependencies]
 tauri = { version = "2.10.3", features = ["test"] }
-tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
@@ -64,4 +67,4 @@ libloading = "0.8"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wry = { path = "../vendor/wry" }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemServices", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_Security"] }

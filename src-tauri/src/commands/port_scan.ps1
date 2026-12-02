@@ -1,9 +1,9 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $processes = @{}
-foreach ($item in Get-CimInstance Win32_Process) { $processes[[int]$item.ProcessId] = $item }
+foreach ($item in Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name,ExecutablePath,CommandLine) { $processes[[int]$item.ProcessId] = $item }
 $services = @{}
-foreach ($item in Get-CimInstance Win32_Service -Filter 'ProcessId > 0') { $services[[int]$item.ProcessId] = $true }
+foreach ($item in Get-CimInstance Win32_Service -Filter 'ProcessId > 0' -Property ProcessId,Name) { $services[[int]$item.ProcessId] = @($services[[int]$item.ProcessId] | Where-Object { $_ }) + [string]$item.Name }
 $protected = @{}
 $ancestor = [int]$env:MYAPP_PORT_MONITOR_PID
 while ($ancestor -gt 0 -and -not $protected.ContainsKey($ancestor)) {
@@ -12,11 +12,11 @@ while ($ancestor -gt 0 -and -not $protected.ContainsKey($ancestor)) {
     $ancestor = [int]$processes[$ancestor].ParentProcessId
 }
 $endpoints = @()
-# Query all TCP rows first: a host with no listeners is a valid empty snapshot.
-$endpoints += @(Get-NetTCPConnection | Where-Object State -eq Listen | ForEach-Object {
+# Filter in the TCP provider (State 2 = Listen). An empty result is valid.
+$endpoints += @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter 'State = 2' -Property LocalAddress,LocalPort,OwningProcess | ForEach-Object {
     [pscustomobject]@{ protocol = 'TCP'; address = [string]$_.LocalAddress; port = [int]$_.LocalPort; owner = [int]$_.OwningProcess }
 })
-$endpoints += @(Get-NetUDPEndpoint | ForEach-Object {
+$endpoints += @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetUDPEndpoint -Property LocalAddress,LocalPort,OwningProcess | ForEach-Object {
     [pscustomobject]@{ protocol = 'UDP'; address = [string]$_.LocalAddress; port = [int]$_.LocalPort; owner = [int]$_.OwningProcess }
 })
 $result = @(foreach ($group in ($endpoints | Group-Object owner)) {
@@ -48,6 +48,7 @@ $result = @(foreach ($group in ($endpoints | Group-Object owner)) {
         name = $(if ($item) { [string]$item.Name } else { 'Unknown' })
         executable = $exe
         command_line = $(if ($item) { [string]$item.CommandLine } else { '' })
+        service_names = @($services[$ownerId] | Where-Object { $_ } | Sort-Object -Unique)
         parent_pid = $(if ($item) { [int]$item.ParentProcessId } else { 0 })
         started_at = $identity
         protected_reason = $reason

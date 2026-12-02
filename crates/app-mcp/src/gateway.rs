@@ -20,7 +20,7 @@ use anyhow::{bail, Context};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
-use crate::app_launcher::AppLauncher;
+use crate::app_launcher::{app_ready, AppLauncher};
 use crate::client_http::HttpMcpClient;
 use crate::client_stdio::StdioMcpClient;
 use crate::config::{
@@ -43,6 +43,7 @@ pub struct AggregatedTool {
 pub struct RefreshReport {
     pub server: String,
     pub ok: bool,
+    pub skipped: bool,
     pub tool_count: usize,
     pub error: Option<String>,
 }
@@ -170,6 +171,51 @@ impl GatewayHandle {
         inner.config = new_config;
         inner.runtimes = runtimes;
         Ok(())
+    }
+
+    pub(crate) async fn native_token_path(&self) -> PathBuf {
+        self.inner.lock().await.config_path.with_file_name("mcp-native-token")
+    }
+
+    pub(crate) async fn native_config(&self, name: &str) -> Option<McpServerConfig> {
+        let inner = self.inner.lock().await;
+        if inner
+            .runtimes
+            .get(name)
+            .is_some_and(|r| r.status == BackendStatus::Killed)
+        {
+            return None;
+        }
+        inner
+            .config
+            .servers
+            .iter()
+            .find(|s| s.enabled && s.name == name && s.native_session && s.transport == "stdio")
+            .cloned()
+    }
+
+    pub async fn start_server_app(&self, name: &str) -> anyhow::Result<()> {
+        let app = {
+            let inner = self.inner.lock().await;
+            let server = inner
+                .config
+                .enabled_servers()
+                .find(|s| s.name == name)
+                .context("服务器不存在或未启用")?;
+            if inner
+                .runtimes
+                .get(name)
+                .is_some_and(|r| r.status == BackendStatus::Killed)
+            {
+                bail!("后端已停用，请先恢复");
+            }
+            server
+                .auto_start
+                .clone()
+                .filter(|app| app.enabled)
+                .context("未配置可启动的桌面应用")?
+        };
+        self.app_launcher.ensure_ready(Some(&app)).await
     }
 
     /// Server list + per-server runtime state, for UI/CLI introspection.
@@ -336,9 +382,13 @@ impl GatewayHandle {
         // The whole connect+call sequence is one fallible unit so that connect
         // failures also feed the circuit breaker.
         let outcome: Result<Value, anyhow::Error> = async {
-            // Start/wait before sending the user's tool request. Never replay a
-            // tools/call after failure: it could already have performed a write.
-            self.app_launcher.ensure_ready(server.auto_start.as_ref()).await?;
+            if let Some(app) = &server.auto_start {
+                if app.enabled {
+                    self.app_launcher.ensure_ready(Some(app)).await?;
+                } else if !app_ready(app).await {
+                    bail!("应用未就绪且自动启动已关闭：{}", server.name);
+                }
+            }
             match server.transport.as_str() {
                 "stdio" => {
                     let mut client = StdioMcpClient::connect(server).await?;
@@ -542,22 +592,29 @@ impl GatewayHandle {
             if killed {
                 reports.push(RefreshReport {
                     server: server.name.clone(),
+                    skipped: false,
                     ok: false,
                     tool_count: 0,
                     error: Some("后端已停用，请先恢复后再刷新".into()),
                 });
                 continue;
             }
-            let outcome = async {
-                self.app_launcher.ensure_ready(server.auto_start.as_ref()).await?;
-                scan_server(&server).await
+            if desktop_offline(&server).await {
+                reports.push(RefreshReport {
+                    server: server.name,
+                    skipped: true,
+                    ok: false,
+                    tool_count: 0,
+                    error: Some("应用未就绪，保留已有工具缓存".into()),
+                });
+                continue;
             }
-            .await;
-            match outcome {
+            match scan_server(&server).await {
                 Ok(tools) => {
                     updated.push((server.name.clone(), tools.clone()));
                     reports.push(RefreshReport {
                         server: server.name.clone(),
+                        skipped: false,
                         ok: true,
                         tool_count: tools.len(),
                         error: None,
@@ -573,6 +630,7 @@ impl GatewayHandle {
                 Err(e) => {
                     reports.push(RefreshReport {
                         server: server.name.clone(),
+                        skipped: false,
                         ok: false,
                         tool_count: 0,
                         error: Some(e.to_string()),
@@ -587,6 +645,9 @@ impl GatewayHandle {
         }
 
         let mut inner = self.inner.lock().await;
+        if updated.is_empty() {
+            return reports;
+        }
         for (name, tools) in updated {
             inner.cache.servers.insert(name, tools);
         }
@@ -614,6 +675,9 @@ impl GatewayHandle {
             let mut attempts = 0u32;
             let mut done = false;
             while !done {
+                if desktop_offline(&server).await {
+                    break;
+                }
                 match scan_server(&server).await {
                     Ok(tools) => {
                         let mut inner = self.inner.lock().await;
@@ -741,6 +805,13 @@ fn score_text(terms: &[String], name: &str, description: &str) -> i32 {
         return 2 + 2 * matched as i32;
     }
     0
+}
+
+async fn desktop_offline(server: &McpServerConfig) -> bool {
+    match &server.auto_start {
+        Some(app) => !app_ready(app).await,
+        None => false,
+    }
 }
 
 async fn scan_server(server: &McpServerConfig) -> anyhow::Result<Vec<ToolDefinition>> {

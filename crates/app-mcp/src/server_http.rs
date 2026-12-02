@@ -26,11 +26,21 @@ type SharedGateway = Arc<GatewayHandle>;
 /// Start the gateway HTTP server on 127.0.0.1:port. Returns the bind error if
 /// the port is already taken, otherwise a join handle for the server task.
 pub async fn spawn_server(gateway: SharedGateway, port: u16) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+    spawn_server_with_routes(gateway, port, Router::new()).await
+}
+
+pub async fn spawn_server_with_routes(
+    gateway: SharedGateway,
+    port: u16,
+    routes: Router,
+) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let bound_port = listener.local_addr()?.port();
     let app = Router::new()
         .route("/mcp", post(handle_post))
-        .with_state(gateway)
+        .with_state(gateway.clone())
+        .merge(crate::native_session::routes(gateway))
+        .merge(routes)
         .layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| async move {
                 if !local_request_allowed(request.headers(), bound_port) {
@@ -41,7 +51,12 @@ pub async fn spawn_server(gateway: SharedGateway, port: u16) -> anyhow::Result<t
         ));
     log::info!("MCP gateway listening on http://127.0.0.1:{port}/mcp");
     let handle = tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
+        if let Err(e) = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        {
             log::error!("MCP gateway server exited: {e}");
         }
     });

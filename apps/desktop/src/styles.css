@@ -5,6 +5,7 @@
    ============================================================================ */
 :root {
   color-scheme: light;
+  --dialog-backdrop: rgb(0 0 0 / 52%);
 
   /* 品牌 / 强调色 */
   --primary: #2563eb;
@@ -243,6 +244,19 @@ body {
   to {
     transform: rotate(360deg);
   }
+}
+
+.tb-btn-icon.update-ready {
+  align-self: center;
+  width: 24px;
+  height: 24px;
+  margin-inline: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.tb-btn-icon.update-ready:hover {
+  background: var(--primary-hover);
 }
 
 /* 有更新时的红点角标 */
@@ -558,6 +572,19 @@ body {
 /* 限宽只作用于内容本身，滚动条仍然贴住窗口右缘 */
 .content > * {
   max-width: 960px;
+}
+
+@media (max-width: 1000px) {
+  .sidebar {
+    width: 116px;
+  }
+  .nav-item {
+    padding-inline: 8px;
+    gap: 8px;
+  }
+  .content {
+    padding: 14px 16px;
+  }
 }
 
 .content h1 {

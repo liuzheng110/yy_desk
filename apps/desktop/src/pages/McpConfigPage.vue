@@ -2,7 +2,8 @@
 // MCP 服务器配置页：在界面里增删改外部 MCP 服务器，保存后写回
 // 数据目录下的 mcp-servers.json 并让网关立即重新加载。
 // 字段与 crates/app-mcp/src/config.rs 的 McpServerConfig / AppAutoStartConfig 对齐。
-import { onMounted, ref } from "vue";
+import { registerWorkGuard } from "@/lib/workGuard";
+import { onUnmounted, onMounted, ref } from "vue";
 import { backend } from "@/lib/backend";
 
 interface AutoStartForm {
@@ -20,6 +21,8 @@ interface ServerForm {
   name: string;
   enabled: boolean;
   transport: "stdio" | "http";
+  nativeSession: boolean;
+  replayDiscovery: boolean;
   command: string;
   args: string;
   cwd: string;
@@ -51,6 +54,26 @@ const saving = ref(false);
 const error = ref("");
 const notice = ref("");
 
+function formSnapshot() {
+  return JSON.stringify(
+    {
+      port: port.value,
+      metaMode: metaMode.value,
+      autoWarmStart: autoWarmStart.value,
+      failsafe: failsafe.value,
+      servers: servers.value.map((server) => ({ ...server, open: false })),
+    },
+    (_key, value) => (typeof value === "number" ? String(value) : value),
+  );
+}
+let savedForm = formSnapshot();
+onUnmounted(
+  registerWorkGuard(() => {
+    if (saving.value) return "MCP 配置正在保存";
+    return savedForm !== formSnapshot() ? "MCP 配置有未保存的修改" : null;
+  }),
+);
+
 // ---- 表单 <-> JSON 转换 ----
 
 function linesToArray(text: string): string[] {
@@ -81,8 +104,8 @@ function mapToLines(map: unknown): string {
     .join("\n");
 }
 
-function numOrNull(text: string): number | null {
-  const trimmed = text.trim();
+function numOrNull(text: string | number): number | null {
+  const trimmed = String(text).trim();
   if (!trimmed) return null;
   const n = Number(trimmed);
   return Number.isFinite(n) ? n : null;
@@ -99,6 +122,8 @@ function toServerForm(raw: any): ServerForm {
     name: strOrEmpty(raw?.name),
     enabled: raw?.enabled !== false,
     transport: raw?.transport === "http" ? "http" : "stdio",
+    nativeSession: raw?.nativeSession === true,
+    replayDiscovery: raw?.replayDiscovery === true,
     command: strOrEmpty(raw?.command),
     args: Array.isArray(raw?.args) ? raw.args.join("\n") : "",
     cwd: strOrEmpty(raw?.cwd),
@@ -127,6 +152,8 @@ function fromServerForm(f: ServerForm): any {
   const out: any = { name: f.name.trim(), enabled: f.enabled, transport: f.transport };
 
   if (f.transport === "stdio") {
+    if (f.nativeSession) out.nativeSession = true;
+    if (f.nativeSession && f.replayDiscovery) out.replayDiscovery = true;
     if (f.command.trim()) out.command = f.command.trim();
     const args = linesToArray(f.args);
     if (args.length) out.args = args;
@@ -194,6 +221,7 @@ async function load() {
       warmStartRetries: strOrEmpty(fs.warmStartRetries),
     };
     servers.value = Array.isArray(cfg.servers) ? cfg.servers.map(toServerForm) : [];
+    savedForm = formSnapshot();
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -228,7 +256,9 @@ async function save() {
   }
   saving.value = true;
   try {
+    const submitted = formSnapshot();
     await backend.mcpSaveConfig(buildConfig());
+    savedForm = submitted;
     notice.value = "已保存并重新加载 MCP 配置。";
     window.setTimeout(() => {
       notice.value = "";
@@ -248,6 +278,8 @@ function addServer() {
     name: "",
     enabled: true,
     transport: "stdio",
+    nativeSession: false,
+    replayDiscovery: false,
     command: "",
     args: "",
     cwd: "",
@@ -361,7 +393,7 @@ onMounted(load);
         <span class="chevron" :class="{ open: s.open }">▸</span>
         <span class="server-name">{{ s.name.trim() || "（未命名服务器）" }}</span>
         <span class="badge">{{ s.transport }}</span>
-        <span v-if="s.autoStart" class="badge ok">按需启动</span>
+        <span v-if="s.autoStart" class="badge ok">桌面应用</span>
         <span v-if="!s.enabled" class="badge off">已禁用</span>
         <span class="spacer"></span>
         <button class="tb-btn small-btn danger" @click.stop="removeServer(i)">删除</button>
@@ -445,7 +477,7 @@ onMounted(load);
         <div class="autostart">
           <label class="check">
             <input type="checkbox" :checked="!!s.autoStart" @change="toggleAutoStart(s)" />
-            <span>按需自动启动桌面应用（调用或刷新时若未运行则拉起并等待就绪）</span>
+            <span>配置可从 MCP 列表启动的桌面应用</span>
           </label>
 
           <div v-if="s.autoStart" class="autostart-body">
@@ -479,7 +511,7 @@ onMounted(load);
             </div>
             <label class="check">
               <input v-model="s.autoStart.enabled" type="checkbox" />
-              <span>启用自动启动</span>
+              <span>允许从列表启动</span>
             </label>
           </div>
         </div>

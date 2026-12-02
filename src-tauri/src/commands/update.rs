@@ -264,11 +264,20 @@ fn tag_version(version: &str) -> String {
 
 #[tauri::command]
 pub async fn check_for_updates() -> Result<UpdateInfo, String> {
+    ensure_updates_enabled()?;
     let release = app_core::update::fetch_latest_release().await?;
     let current_version = env!("CARGO_PKG_VERSION");
     let mut info = app_core::update::build_update_info(release, current_version);
     info.manual_update_only = requires_manual_update(IS_WINDOWS_7_TARGET);
     Ok(info)
+}
+
+fn ensure_updates_enabled() -> Result<(), String> {
+    if app_platform::identity::UPDATES_ENABLED {
+        Ok(())
+    } else {
+        Err("更新服务尚未配置".into())
+    }
 }
 
 fn requires_manual_update(is_windows_7_target: bool) -> bool {
@@ -277,6 +286,7 @@ fn requires_manual_update(is_windows_7_target: bool) -> bool {
 
 #[tauri::command]
 pub async fn fetch_changelog() -> Result<app_core::changelog::ChangelogData, String> {
+    ensure_updates_enabled()?;
     app_core::changelog::fetch_changelog().await
 }
 
@@ -351,6 +361,9 @@ pub fn get_downloaded_update(
     app: AppHandle,
     state: tauri::State<'_, PendingUpdateState>,
 ) -> Result<Option<DownloadedUpdate>, String> {
+    if !app_platform::identity::UPDATES_ENABLED {
+        return Ok(None);
+    }
     let mut pending = state.pending.lock().map_err(|_| "Update state is unavailable.")?;
     match pending.as_ref() {
         Some(PendingUpdate::Ready(cached)) => return Ok(Some(cached.record.info.clone())),
@@ -389,6 +402,7 @@ pub async fn download_update(
     attempt_id: String,
     release_notes: Option<String>,
 ) -> Result<DownloadedUpdate, String> {
+    ensure_updates_enabled()?;
     if requires_manual_update(IS_WINDOWS_7_TARGET) {
         return Err("Windows 7 builds must be updated with the dedicated Windows 7 offline installer.".to_string());
     }
@@ -633,6 +647,7 @@ pub fn install_downloaded_update(
     cache_id: String,
     expected_version: String,
 ) -> Result<(), String> {
+    ensure_updates_enabled()?;
     let cached = state.take_ready(&cache_id, &expected_version)?;
     // Read and reverify disk bytes immediately before installation; never trust memory alone.
     let refreshed = match restore_cached(&app) {

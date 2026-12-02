@@ -30,7 +30,7 @@ async function load() {
   loading.value = true;
   error.value = "";
   try {
-    items.value = await backend.listLaunchItems();
+    items.value = (await backend.listLaunchItems()).filter((item) => !item.managedTest);
     await refreshStatuses();
   } catch (e) {
     error.value = String(e);

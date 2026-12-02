@@ -48,9 +48,9 @@ myapp/
 
 ## 底座复用与发布校验
 
-应用公开身份以 `src-tauri/tauri.conf.json` 为准：`productName`、`identifier`、深链接 `schemes`、updater 的公钥与 endpoint。Rust 编译时生成共享常量，前端只注入公开显示名；更新检查、下载、发布日志、自启动和启动恢复读取同一份身份。当前更新后端支持一个 GitHub `latest.json` 地址。
+应用公开身份以 `src-tauri/tauri.conf.json` 为准：`productName`、`identifier`、深链接 `schemes`、updater 的公钥与 endpoint。Rust 编译时生成共享常量，前端注入公开显示名和更新开关；更新检查、下载、发布日志、自启动和启动恢复读取同一份身份。当前更新后端支持一个 GitHub `latest.json` 地址。
 
-派生新应用时，使用独立 identifier、名称、协议名、GitHub 更新仓库和签名密钥。不要给已有应用随意更换 identifier 或公钥：前者改变数据目录，后者需要设计密钥轮换过渡。版本仍由 `pnpm sync-version` 同步。发布流水线拒绝标签/版本不一致或更新地址仍指向其他仓库的构建。
+派生新应用时，先把根目录 `release.config.json` 的 `updatesEnabled` 设为 `false`，待发布渠道和公钥准备好后再启用。关闭期间客户端停止更新检查、下载和安装，正式发布校验也会提示启用更新。使用独立 identifier、名称、协议名、GitHub 更新仓库和签名密钥。不要给已有应用随意更换 identifier 或公钥：前者改变数据目录，后者需要设计密钥轮换过渡。版本仍由 `pnpm sync-version` 同步。发布流水线拒绝标签/版本不一致或更新地址仍指向其他仓库的构建。
 
 `pnpm validate` 检查版本、应用身份、候选公开文件、lint、格式、前端回归测试、生产前端构建以及 Rust workspace 单元测试。`pnpm check` 保留为快速编译检查。普通主分支提交和 PR 会跑检查；推送版本标签后先跑相同检查，再构建签名草稿，下载已上传资产并用内置公钥验签，全部成功才自动发布为 latest。失败草稿不会被客户端更新地址选中。
 
@@ -116,7 +116,7 @@ MyApp 内置一个 **MCP 网关**（默认 `http://127.0.0.1:9876/mcp`，Streama
 
 - `tools/list` 回答来自**持久化工具缓存**——外部 MCP 没启动时，Codex 启动后依然能发现这些工具；
 - `tools/call` **实时转发**到对应外部 MCP——外部 MCP 后启动后，直接调用即成功，**无需重启 Codex / 恢复会话**。
-- **按需启动桌面应用**：为后端配置 `autoStart` 后，实际调用或手动刷新会自动打开未运行的应用并等待本地服务就绪；并发请求合并启动，Windows 不弹控制台黑窗。
+- **按需启动桌面应用**：为后端配置 `autoStart` 后，可在 MCP 列表单独启动桌面应用，或勾选后点击「一键启动」。普通网关收到工具调用时按需启动对应应用；刷新和预取只连接已就绪的应用；并发请求合并启动，Windows 不弹控制台黑窗。
 
 借鉴 [mcp-gateway](https://github.com/MikkoParkkola/mcp-gateway) 补齐的能力：
 
@@ -125,6 +125,16 @@ MyApp 内置一个 **MCP 网关**（默认 `http://127.0.0.1:9876/mcp`，Streama
 - **Meta 模式（可选）**：`metaMode: true` 时只暴露 4 个 `gateway_*` 元工具（search/list/invoke/servers），后端很多时避免工具清单撑爆上下文。
 
 接入步骤与配置格式见 [`MCP代理-Codex接入指南.md`](./MCP代理-Codex接入指南.md)。应用内置 **MCP 管理面板**（主界面下方）：查看网关状态 / 服务器列表 / 状态徽标（正常/故障/熔断/停用）/ 工具缓存，一键「刷新工具列表」「重载配置」「停用/恢复」；后端命令 `mcp_status` / `mcp_reload_config` / `mcp_refresh_tools` / `mcp_kill_server` / `mcp_revive_server` 亦可直接调用。
+
+### 保留原生 MCP 会话
+
+需要保留内存模型或原生资源的 stdio 服务可在注册项中设置 `nativeSession: true`。客户端连接 `/mcp/native/{服务器名称}`，使用 `Authorization: Bearer <token>`。令牌保存在 myAPP 数据目录的 `mcp-native-token` 文件中，请使用至少 32 个字符的随机值。此入口使用后端原始工具名、说明及资源接口。工具发现完成后释放临时客户端，实际操作按会话复用同一后台进程。Windows 会在收到会话 DELETE 或检测到本地客户端进程退出时回收它。
+
+Codex 如需沿用每个聊天的工作目录与进程环境，可以把 stdio 启动命令设为已安装的 `myapp.exe`，参数为 `["--mcp-native-stdio", "solidcraft"]`。此入口读取相同的注册项并向运行中的网关校验启用状态，发现工具后释放探测进程，首次实际操作后在同一原生会话中继续。真实建模会话运行期间会有一个 myAPP 转发进程。
+
+### 托管本地测试
+
+Windows 上，Agent 通过 myAPP 的 MCP 启停临时测试服务。将 Codex 的 `myapp_tests` 配成 stdio，命令为安装目录的 `myapp.exe`，参数为 `["--test-services-mcp"]`，保留默认工作目录。Agent 在当前项目直接调用 `start_test_service`（名称、程序、参数和可选的项目内工作目录）、`list_test_services` 或 `stop_test_service`（运行 ID）。启动结果的 `started` 标记本次是否新建。桌面主进程托管整组子进程，「端口监测 → 我的测试端口」展示各项目的运行、端口并允许手动停止。服务退出后自动移除，无需登记启动项。
 
 ## 本机端口监测
 
@@ -142,6 +152,17 @@ MyApp 内置一个 **MCP 网关**（默认 `http://127.0.0.1:9876/mcp`，Streama
 3. **UI 与主题**：优先复用 `components/ui/` 基础组件（BaseButton / BaseCard / BaseField / BaseToggle）；颜色一律引用 `styles.css` 的 CSS 变量（自动适配暗色模式），不要写死色值。
 4. **业务数据**：用 `AppState.storage` 的 `get_json/set_json` 或加业务表（见 `crates/app-core/src/storage.rs`）。
 5. **应用信息**：改 `src-tauri/tauri.conf.json`（productName / identifier / 版本 / 更新端点 / 签名公钥）。
+
+编辑器和任务队列可在 Vue 组件或 store 的作用域内登记工作保护。返回提示文字时，窗口退出、托盘退出和更新安装都会先列出待处理的工作；返回 `null` 表示可以继续。例如：
+
+```ts
+import { onScopeDispose } from "vue";
+import { registerWorkGuard } from "@/lib/workGuard";
+
+onScopeDispose(registerWorkGuard(() => saving.value ? "正在保存" : dirty.value ? "有未保存的修改" : null));
+```
+
+Windows 的 WebView2 自动兼容恢复使用独立数据目录并关闭 GPU 加速，保留沙箱。NSIS 对已有 NSIS 安装直接覆盖升级；MSI 迁移和禁止降级的情况继续走维护页。
 
 ## 代码规范与工具链
 
@@ -171,7 +192,7 @@ pnpm sync-version --check # 只校验四处版本是否一致（不一致退出�
 
 ## 发布
 
-流水线在 [`.github/workflows/release.yml`](./.github/workflows/release.yml)：推送 `v*` 标签后，在 `windows-2022` 上构建 **Windows NSIS 安装包**，产出 `latest.json` 更新清单并**先构建草稿，校验上传的安装包与更新元数据后自动正式发布**。客户端启动后会自动检查该 Release，弹提示后点一下即可完成更新。
+流水线在 [`.github/workflows/release.yml`](./.github/workflows/release.yml)：推送 `v*` 标签后，在 `windows-2022` 上构建 **Windows NSIS 安装包**，产出 `latest.json` 更新清单并**先构建草稿，校验上传的安装包与更新元数据后自动正式发布**。客户端启动 3 秒后检查更新，此后每 30 分钟检查，后台检查或下载失败后 5 分钟重试。签名校验完成后等待用户点击安装并重启。下次启动会恢复已下载的安装包。
 
 ```bash
 # 1) 本地完整校验（发布流水线也会强制执行）
@@ -209,7 +230,7 @@ pnpm tauri build
 
 ## 说明
 
-- **窗口控制按钮（最小化/最大化/关闭）由前端标题栏自绘**（`apps/desktop/src/App.vue` 的 `.window-controls`）：框架沿用 dbx 的 Overlay 无边框标题栏，Windows 原生按钮被隐藏，必须由前端补齐；关闭按钮走框架关闭状态机（当前默认退出应用）。业务替换 `App.vue` 时保留这段标题栏即可。
+- **窗口控制按钮（最小化/最大化/关闭）由前端标题栏自绘**（`apps/desktop/src/App.vue` 的 `.window-controls`）：框架沿用 dbx 的 Overlay 无边框标题栏，Windows 原生按钮被隐藏，必须由前端补齐；关闭按钮走框架关闭状态机（可记住关闭选择，并在设置中切换为每次询问、最小化到托盘或退出应用）。业务替换 `App.vue` 时保留这段标题栏即可。
 - **构建正式版/安装包必须用 `pnpm tauri build`（tauri CLI 会注入正式构建标记）。不要直接用 `cargo build --release` 构建 `src-tauri`**——那样 tauri-build 会把它编译成**开发模式**，窗口会加载 `localhost:1420`（没有本地 dev server 时显示"无法访问此页面"）。分发的 exe 一律从 `tauri build` 的产物（`target\release\bundle\` 或 `target\release\myapp.exe`）取。
-- 当前关闭按钮与托盘退出均走正常退出流程，避免直接强杀进程（强杀可能残留 single-instance 管道，导致下一次启动窗口被恢复到屏幕外不可见；若遇到"双击没反应/窗口不见了"，先到任务管理器结束残留的 MyApp 进程再启动）。
+- 选择「最小化到托盘」后，主窗口隐藏，MCP 网关继续运行。左键单击托盘图标可恢复窗口，右键菜单提供「显示 MyApp」和「退出」。选择「退出应用」或托盘菜单的「退出」时，应用会先检查未保存的工作。
 - 依赖 dbx 的 Apache-2.0 许可，使用/分发时请保留相应版权声明。

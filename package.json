@@ -22,7 +22,7 @@
     "sync-version": "node scripts/sync-version.mjs",
     "tauri": "tauri",
     "release": "node scripts/release.mjs",
-    "test": "node --test scripts/test/foundation.test.mjs",
+    "test": "node --test scripts/test/foundation.test.mjs scripts/test/nsis-maintenance.test.mjs",
     "check:public": "node scripts/check-public-files.mjs",
     "check:identity": "node scripts/check-app-config.mjs",
     "validate": "pnpm sync-version --check && pnpm check:identity && pnpm check:public && pnpm lint && pnpm format:check && pnpm fmt:rs:check && pnpm test && pnpm build:checked && cargo test --workspace --lib --locked"

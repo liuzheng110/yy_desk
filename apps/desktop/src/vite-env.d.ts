@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 declare const __APP_NAME__: string;
+declare const __UPDATES_ENABLED__: boolean;
 
 declare module "*.vue" {
   import type { DefineComponent } from "vue";

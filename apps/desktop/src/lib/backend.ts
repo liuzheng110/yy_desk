@@ -4,9 +4,11 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export interface DesktopSettings {
-  debug_logging_enabled: boolean;
-  show_tray_icon: boolean;
-  icon_theme: "Default" | "Black";
+  debugLoggingEnabled: boolean;
+  showTrayIcon: boolean;
+  iconTheme: "default" | "black";
+  quitOnClose: boolean;
+  closeActionPrompted: boolean;
 }
 
 export interface UpdateInfo {
@@ -41,6 +43,7 @@ export interface UpdateDownloadProgress {
 export const UPDATE_DOWNLOAD_PROGRESS_EVENT = "update-download-progress";
 
 export interface LaunchItem {
+  managedTest?: boolean;
   id: string;
   name: string;
   command: string;
@@ -60,6 +63,13 @@ export interface LaunchStatus {
   running: boolean;
 }
 
+export interface TestRun {
+  id: string;
+  name: string;
+  project: string;
+  cwd: string;
+}
+
 export interface PortProcess {
   pid: number;
   name: string;
@@ -71,6 +81,10 @@ export interface PortProcess {
   endpoints: { protocol: "TCP" | "UDP"; address: string; port: number }[];
   project_path: string | null;
   development: boolean;
+  test_name: string | null;
+  test_id: string | null;
+  service_key: string | null;
+  my_service: boolean;
 }
 
 export interface PortStopResult {
@@ -96,13 +110,20 @@ export const backend = {
   setAutostartEnabled: (enabled: boolean) => invoke<void>("set_autostart_enabled", { enabled }),
 
   // 启动管理
+  editTestItem: (
+    id: string | null,
+    entry: { name: string; command: string; workdir: string | null; args: string[] } | null,
+  ) => invoke<void>("edit_test_item", { id, entry }),
   listLaunchItems: () => invoke<LaunchItem[]>("list_launch_items"),
-  launchItem: (id: string) => invoke<"started" | "focused">("launch_item", { id }),
+  launchItem: (id: string) => invoke<"started" | "focused" | "test-started">("launch_item", { id }),
   stopLaunchItem: (id: string) => invoke<"stopped">("stop_launch_item", { id }),
-  listLaunchStatuses: () => invoke<LaunchStatus[]>("list_launch_statuses"),
+  listLaunchStatuses: (id?: string) => invoke<LaunchStatus[]>("list_launch_statuses", { id }),
 
   // 本机端口监测（不要求预先登记启动项）
-  scanLocalPorts: () => invoke<PortProcess[]>("scan_local_ports"),
+  listTestRuns: () => invoke<TestRun[]>("list_test_runs"),
+  stopTestRun: (id: string) => invoke<void>("stop_test_run", { id }),
+  scanLocalPorts: (managedOnly = false) => invoke<PortProcess[]>("scan_local_ports", { managedOnly }),
+  setMyPortServices: (keys: string[], added: boolean) => invoke<void>("set_my_port_services", { keys, added }),
   stopPortProcesses: (targets: Pick<PortProcess, "pid" | "started_at">[]) =>
     invoke<PortStopResult[]>("stop_port_processes", { targets }),
 
@@ -124,6 +145,7 @@ export const backend = {
   // MCP 代理网关
   mcpStatus: () => invoke<any>("mcp_status"),
   mcpReloadConfig: () => invoke<any>("mcp_reload_config"),
+  mcpStartServerApp: (name: string) => invoke<void>("mcp_start_server_app", { name }),
   mcpRefreshTools: () => invoke<any>("mcp_refresh_tools"),
   mcpKillServer: (name: string) => invoke<any>("mcp_kill_server", { name }),
   mcpReviveServer: (name: string) => invoke<any>("mcp_revive_server", { name }),

@@ -253,6 +253,18 @@ Function PageReinstall
 
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
+  ; NSIS installations support replacing files in the existing directory.
+  ; Skip maintenance choices for reinstalls, upgrades and permitted downgrades.
+  ${If} $WixMode <> 1
+    !if "${ALLOWDOWNGRADES}" == "true"
+      Abort
+    !else
+      ${If} $R0 <> -1
+        Abort
+      ${EndIf}
+    !endif
+  ${EndIf}
+
   ; Reinstalling the same version
   ${If} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"

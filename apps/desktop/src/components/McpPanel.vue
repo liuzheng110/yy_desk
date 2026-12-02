@@ -2,7 +2,7 @@
 // MCP 代理（Codex 接入）管理面板。
 // 展示网关状态、外部 MCP 服务器列表与生命周期状态（active/failed/circuitOpen/killed）、
 // 工具缓存，支持刷新工具列表、重载配置、启停单个后端。
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { backend } from "../lib/backend";
 
 interface McpServer {
@@ -30,6 +30,7 @@ interface McpStatus {
 interface RefreshReport {
   server: string;
   ok: boolean;
+  skipped: boolean;
   toolCount: number;
   error: string | null;
 }
@@ -40,6 +41,47 @@ const status = ref<McpStatus | null>(null);
 const error = ref("");
 const busy = ref(false);
 const lastReport = ref<RefreshReport[] | null>(null);
+
+const selectionKey = "mcp.batchStartServers";
+const checked = ref<string[]>([]);
+const launchResults = ref<Record<string, string>>({});
+const selectedServers = computed(
+  () => status.value?.servers.filter((server) => canStart(server) && checked.value.includes(server.name)) ?? [],
+);
+
+function canStart(server: McpServer) {
+  return server.enabled && server.autoStart && server.status !== "killed";
+}
+
+function toggleServer(name: string, include: boolean) {
+  checked.value = checked.value.filter((item) => item !== name);
+  if (include) checked.value.push(name);
+  try {
+    localStorage.setItem(selectionKey, JSON.stringify(checked.value));
+  } catch {
+    error.value = "无法保存勾选，下次打开时需要重新选择。";
+  }
+}
+
+async function startServers(servers: McpServer[]) {
+  if (busy.value || !servers.length) return;
+  busy.value = true;
+  error.value = "";
+  launchResults.value = {};
+  try {
+    for (const server of servers) {
+      launchResults.value[server.name] = "正在启动…";
+      try {
+        await backend.mcpStartServerApp(server.name);
+        launchResults.value[server.name] = "应用已就绪";
+      } catch (cause) {
+        launchResults.value[server.name] = String(cause);
+      }
+    }
+  } finally {
+    busy.value = false;
+  }
+}
 
 const statusLabel: Record<string, string> = {
   unknown: "未探测",
@@ -126,23 +168,34 @@ async function reviveServer(name: string) {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(selectionKey) ?? "[]");
+    if (Array.isArray(saved)) checked.value = saved.filter((name) => typeof name === "string");
+  } catch {
+    checked.value = [];
+  }
+  void load();
+});
 </script>
 
 <template>
   <section class="card mcp-card">
     <div class="mcp-head">
       <div>
-        <h3>MCP 代理（Codex 接入）</h3>
-        <p class="muted" style="margin: 2px 0 0">
-          Codex 通过本网关发现/调用外部 MCP：工具列表来自缓存（外部 MCP 未启动也能发现），调用时实时转发
-        </p>
+        <h1>MCP 代理</h1>
+        <p class="muted" style="margin: 2px 0 0">勾选常用服务器，即可一键启动对应应用。</p>
       </div>
       <div class="mcp-actions">
         <button class="tb-btn" @click="emit('configure')">配置服务器</button>
         <button class="tb-btn" :disabled="busy" @click="reloadConfig">重载配置</button>
-        <button class="tb-btn primary" :disabled="busy" @click="refreshTools">
-          {{ busy ? "处理中…" : "刷新工具列表" }}
+        <button class="tb-btn" :disabled="busy" @click="refreshTools">刷新工具列表</button>
+        <button
+          class="tb-btn primary"
+          :disabled="busy || !selectedServers.length"
+          @click="startServers(selectedServers)"
+        >
+          一键启动<span v-if="selectedServers.length">（{{ selectedServers.length }}）</span>
         </button>
       </div>
     </div>
@@ -182,45 +235,36 @@ onMounted(load);
       </div>
 
       <div v-else class="mcp-servers">
-        <table>
-          <thead>
-            <tr>
-              <th>名称</th>
-              <th>传输</th>
-              <th>前缀</th>
-              <th>目标</th>
-              <th>缓存工具</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="s in status.servers" :key="s.name">
-              <td>
-                <code>{{ s.name }}</code>
-                <span v-if="s.autoStart" class="badge ok" title="调用或手动刷新时，应用未运行则自动启动并等待就绪"
-                  >按需启动</span
+        <ul aria-label="MCP 服务器列表" class="server-list">
+          <li v-for="s in status.servers" :key="s.name" class="server-item">
+            <div class="server-summary">
+              <label class="server-name">
+                <input
+                  type="checkbox"
+                  :aria-label="`一键启动包含 ${s.name}`"
+                  :checked="canStart(s) && checked.includes(s.name)"
+                  :disabled="busy || !canStart(s)"
+                  @change="toggleServer(s.name, ($event.target as HTMLInputElement).checked)"
+                />
+                <strong>{{ s.name }}</strong>
+              </label>
+              <div class="server-meta">
+                <span :class="['badge', statusClass[s.status] ?? 'off']" :title="s.lastError || ''">{{
+                  statusLabel[s.status] ?? s.status
+                }}</span>
+                <span>{{ s.transport }} · {{ s.cachedTools }} 个工具</span>
+                <span v-if="s.consecutiveFailures">连续失败 {{ s.consecutiveFailures }}</span>
+              </div>
+              <div class="server-actions">
+                <button
+                  class="tb-btn small-btn"
+                  :disabled="busy || !canStart(s)"
+                  :aria-label="`启动 ${s.name}`"
+                  :title="s.autoStart ? '启动桌面应用' : '未配置桌面应用启动方式'"
+                  @click="startServers([s])"
                 >
-              </td>
-              <td>{{ s.transport }}</td>
-              <td>
-                <code>{{ s.toolPrefix }}</code>
-              </td>
-              <td class="mcp-target">
-                <code v-if="s.command">{{ s.command }}</code>
-                <code v-else-if="s.url">{{ s.url }}</code>
-                <span v-else class="muted">-</span>
-              </td>
-              <td>{{ s.cachedTools }}</td>
-              <td>
-                <span :class="['badge', statusClass[s.status] ?? 'off']" :title="s.lastError || ''">
-                  {{ statusLabel[s.status] ?? s.status }}
-                </span>
-                <span v-if="s.consecutiveFailures > 0" class="muted" style="margin-left: 6px">
-                  连续失败 {{ s.consecutiveFailures }}
-                </span>
-              </td>
-              <td>
+                  启动
+                </button>
                 <button
                   v-if="s.status !== 'killed'"
                   class="tb-btn small-btn"
@@ -232,10 +276,28 @@ onMounted(load);
                 <button v-else class="tb-btn primary small-btn" :disabled="busy" @click="reviveServer(s.name)">
                   恢复
                 </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              </div>
+            </div>
+            <details class="server-details">
+              <summary>连接详情</summary>
+              <dl>
+                <dt>前缀</dt>
+                <dd>
+                  <code>{{ s.toolPrefix }}</code>
+                </dd>
+                <dt>目标</dt>
+                <dd>
+                  <code>{{ s.command || s.url || "—" }}</code>
+                </dd>
+                <template v-if="s.lastError"
+                  ><dt>最近错误</dt>
+                  <dd>{{ s.lastError }}</dd></template
+                >
+              </dl>
+            </details>
+            <div v-if="launchResults[s.name]" role="status">{{ launchResults[s.name] }}</div>
+          </li>
+        </ul>
         <p
           v-if="status.servers.some((s) => s.status === 'failed' || s.status === 'circuitOpen')"
           class="muted"
@@ -250,7 +312,9 @@ onMounted(load);
         <h4>刷新结果</h4>
         <ul>
           <li v-for="r in lastReport" :key="r.server">
-            <span :class="['badge', r.ok ? 'ok' : 'err']">{{ r.ok ? "成功" : "失败" }}</span>
+            <span :class="['badge', r.skipped ? 'off' : r.ok ? 'ok' : 'err']">{{
+              r.skipped ? "跳过" : r.ok ? "成功" : "失败"
+            }}</span>
             <code>{{ r.server }}</code>
             <template v-if="r.ok">：缓存 {{ r.toolCount }} 个工具</template>
             <span v-else class="muted">：{{ r.error }}</span>
@@ -258,8 +322,9 @@ onMounted(load);
         </ul>
       </div>
 
-      <div class="mcp-hint">
-        <h4>Codex 接入方式（写入 <code>~/.codex/config.toml</code>）</h4>
+      <details class="mcp-hint">
+        <summary>Codex 接入方式</summary>
+        <p>写入 <code>~/.codex/config.toml</code></p>
         <pre>
 [mcp_servers.myapp]
 url = "http://127.0.0.1:{{ status.port }}/mcp"</pre>
@@ -271,14 +336,15 @@ url = "http://127.0.0.1:{{ status.port }}/mcp"</pre>
           meta 模式下客户端先调用 <code>gateway_search_tools(query)</code> 搜索工具，再用
           <code>gateway_invoke(server, tool, arguments)</code> 调用；详见《MCP代理-Codex接入指南.md》。
         </p>
-      </div>
+      </details>
     </template>
   </section>
 </template>
 
 <style scoped>
 .mcp-card {
-  margin-top: 16px;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
 }
 .mcp-head {
   display: flex;
@@ -287,11 +353,12 @@ url = "http://127.0.0.1:{{ status.port }}/mcp"</pre>
   gap: 12px;
   flex-wrap: wrap;
 }
-.mcp-head h3 {
+.mcp-head h1 {
   margin: 0 0 4px;
 }
 .mcp-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .mcp-error {
@@ -345,29 +412,69 @@ url = "http://127.0.0.1:{{ status.port }}/mcp"</pre>
 .mcp-empty p {
   margin: 4px 0;
 }
-.mcp-servers table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
+.mcp-servers .server-list {
+  list-style: none;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+.server-item {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.server-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+}
+.server-name,
+.server-meta,
+.server-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.server-name {
+  font-size: 15px;
+}
+.server-meta,
+.server-actions {
+  flex-wrap: wrap;
+}
+.server-meta,
+.server-details {
+  color: var(--text-muted);
+}
+.server-details {
+  margin-top: 6px;
+}
+summary {
+  cursor: pointer;
+}
+.server-details dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
   margin: 8px 0;
 }
-.mcp-servers th,
-.mcp-servers td {
-  text-align: left;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: middle;
+.server-details dd {
+  margin: 0;
+  user-select: text;
 }
-.mcp-servers th {
-  color: var(--text-muted);
-  font-weight: 600;
-  font-size: 12px;
-}
-.mcp-target {
-  max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+@container (max-width: 48rem) {
+  .server-summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .server-meta {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .server-actions {
+    grid-area: 1 / 2;
+  }
+  .mcp-statusline {
+    gap: 4px 12px;
+  }
 }
 .small-btn {
   padding: 3px 10px;

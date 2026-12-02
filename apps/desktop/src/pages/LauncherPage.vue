@@ -2,7 +2,7 @@
 // 启动管理页：读取 data/launch-items.json 的启动项，
 // 一键启动 / 呼出前台，绿点显示运行状态。
 // 插件化：编辑 launch-items.json 加条目即可新增（exe / bat / ps1 / py），无需改代码。
-import { onMounted, ref } from "vue";
+import { onActivated, onDeactivated, ref } from "vue";
 import { backend } from "@/lib/backend";
 import type { LaunchItem } from "@/lib/backend";
 import { toErrorMessage } from "@/lib/errors";
@@ -18,19 +18,25 @@ function isRunning(id: string): boolean {
   return statuses.value.get(id) ?? false;
 }
 
-async function refreshStatuses() {
-  const list = await backend.listLaunchStatuses();
-  const map = new Map<string, boolean>();
+let lastLoaded = 0;
+let visit = 0;
+let active = false;
+
+async function refreshStatuses(id?: string) {
+  const list = await backend.listLaunchStatuses(id);
+  const map = id ? new Map(statuses.value) : new Map<string, boolean>();
   for (const s of list) map.set(s.id, s.running);
   statuses.value = map;
 }
 
 async function load() {
+  if (loading.value) return;
   loading.value = true;
   error.value = "";
   try {
-    items.value = await backend.listLaunchItems();
+    items.value = (await backend.listLaunchItems()).filter((item) => !item.managedTest);
     await refreshStatuses();
+    lastLoaded = Date.now();
   } catch (e) {
     error.value = toErrorMessage(e);
   } finally {
@@ -40,6 +46,8 @@ async function load() {
 
 async function onItemClick(item: LaunchItem) {
   if (busyId.value) return;
+  const currentVisit = visit;
+  lastLoaded = 0;
   busyId.value = item.id;
   error.value = "";
   try {
@@ -50,7 +58,8 @@ async function onItemClick(item: LaunchItem) {
       // 持续轮询直到就绪（最长约 90 秒，与启动脚本超时窗口对齐）
       for (let i = 0; i < 45; i++) {
         await new Promise((r) => setTimeout(r, 2000));
-        await refreshStatuses();
+        if (visit !== currentVisit || document.hidden) return;
+        await refreshStatuses(item.id);
         if (isRunning(item.id)) {
           toastSuccess(`「${item.name}」已就绪`);
           break;
@@ -59,7 +68,8 @@ async function onItemClick(item: LaunchItem) {
     } else {
       toastSuccess(item.url ? `已打开「${item.name}」界面` : `已将「${item.name}」呼出到前台`);
       await new Promise((r) => setTimeout(r, 300));
-      await refreshStatuses();
+      if (visit !== currentVisit || document.hidden) return;
+      await refreshStatuses(item.id);
     }
   } catch (e) {
     error.value = toErrorMessage(e);
@@ -71,6 +81,8 @@ async function onItemClick(item: LaunchItem) {
 
 async function onStopClick(item: LaunchItem) {
   if (busyId.value) return;
+  const currentVisit = visit;
+  lastLoaded = 0;
   busyId.value = item.id;
   error.value = "";
   try {
@@ -79,7 +91,8 @@ async function onStopClick(item: LaunchItem) {
     // 停止脚本/服务可能异步收尾：轮询等待状态变为未运行（最长约 20 秒）
     for (let i = 0; i < 10; i++) {
       await new Promise((r) => setTimeout(r, 2000));
-      await refreshStatuses();
+      if (visit !== currentVisit || document.hidden) return;
+      await refreshStatuses(item.id);
       if (!isRunning(item.id)) break;
     }
   } catch (e) {
@@ -90,7 +103,20 @@ async function onStopClick(item: LaunchItem) {
   }
 }
 
-onMounted(load);
+function refreshIfStale() {
+  if (active && !document.hidden && Date.now() - lastLoaded >= 10_000) void load();
+}
+
+onActivated(() => {
+  active = true;
+  refreshIfStale();
+  document.addEventListener("visibilitychange", refreshIfStale);
+});
+onDeactivated(() => {
+  active = false;
+  visit++;
+  document.removeEventListener("visibilitychange", refreshIfStale);
+});
 </script>
 
 <template>
@@ -105,7 +131,7 @@ onMounted(load);
       一键启动 / 呼出常用软件。编辑 <code>data\launch-items.json</code> 即可添加新的启动项（exe / bat / ps1 / py）。
     </p>
 
-    <div v-if="error" class="launcher-error">{{ error }}</div>
+    <div v-if="error" role="alert" class="launcher-error">{{ error }}</div>
 
     <div class="launcher-list">
       <div v-if="items.length === 0 && !loading" class="launcher-empty">
